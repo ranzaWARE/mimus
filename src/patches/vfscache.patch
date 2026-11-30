@@ -243,7 +243,7 @@ index 0ffa30c..ef45520 100644
  
  	c.mu.Lock()
 diff --git a/vfs/vfscache/item.go b/vfs/vfscache/item.go
-index 66adc9b..3f15b74 100644
+index 66adc9b..5b4c81a 100644
 --- a/vfs/vfscache/item.go
 +++ b/vfs/vfscache/item.go
 @@ -7,10 +7,13 @@ import (
@@ -533,9 +533,41 @@ index 66adc9b..3f15b74 100644
  		fs.Errorf(item.name, "vfs cache: failed to _ensure cache %v", err)
  		if !fserrors.IsErrNoSpace(err) && err.Error() != "no space left on device" {
  			fs.Debugf(item.name, "vfs cache: failed to _ensure cache %v is not out of space", err)
-@@ -1323,6 +1507,12 @@ func (item *Item) WriteAt(b []byte, off int64) (n int, err error) {
- 	if n > 0 {
- 		item._dirty()
+@@ -1312,29 +1496,39 @@ func (item *Item) WriteAt(b []byte, off int64) (n int, err error) {
+ 		item.mu.Unlock()
+ 		return 0, errors.New("vfs cache item WriteAt: internal error: didn't Open file")
+ 	}
+-	item.mu.Unlock()
+-	// Do the writing with Item.mu unlocked
++	// MIMUS: the write and the record of what it wrote happen together
++	// (mutex held), and the record is complete before _dirty, which can
++	// release the mutex. The Mac sends several writes and a change of size
++	// at the same time: a truncate in between would read the size of the
++	// file on disk, already grown, and the zeros before this write would
++	// stay recorded as missing; a later write then refuses to change an
++	// "incomplete" copy.
+ 	n, err = item.fd.WriteAt(b, off)
+ 	if err == nil && n != len(b) {
+ 		err = fmt.Errorf("short write: tried to write %d but only %d written", len(b), n)
+ 	}
+-	item.mu.Lock()
+ 	item._written(off, int64(n))
+-	if n > 0 {
+-		item._dirty()
+-	}
+ 	end := off + int64(n)
+ 	// Writing off the end of the file so need to make some
+ 	// zeroes.  we do this by showing that we have written to the
+ 	// new parts of the file.
+-	if off > item.info.Size {
++	grown := off > item.info.Size
++	if grown {
+ 		item._written(item.info.Size, off-item.info.Size)
+-		item._dirty()
+ 	}
+ 	// Update size
+ 	if end > item.info.Size {
+ 		item.info.Size = end
  	}
 +	if err != nil && !item.info.MimusWriteFailed { // MIMUS
 +		item.info.MimusWriteFailed = true
@@ -543,10 +575,13 @@ index 66adc9b..3f15b74 100644
 +		fs.Errorf(item.name, "vfs cache: scrittura sul disco di questo computer non riuscita: %v", err)
 +		_ = item._save()
 +	}
- 	end := off + int64(n)
- 	// Writing off the end of the file so need to make some
- 	// zeroes.  we do this by showing that we have written to the
-@@ -1409,7 +1599,7 @@ func (item *Item) Sync() (err error) {
++	if n > 0 || grown {
++		item._dirty()
++	}
+ 	item.mu.Unlock()
+ 	return n, err
+ }
+@@ -1409,7 +1603,7 @@ func (item *Item) Sync() (err error) {
  	if err != nil {
  		return fmt.Errorf("vfs cache item sync: failed to sync file: %w", err)
  	}

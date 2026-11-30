@@ -1467,16 +1467,19 @@ index 0000000..e835347
 +}
 diff --git a/vfs/vfscache/mimus_test.go b/vfs/vfscache/mimus_test.go
 new file mode 100644
-index 0000000..15c7dee
+index 0000000..a2802a2
 --- /dev/null
 +++ b/vfs/vfscache/mimus_test.go
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,132 @@
 +package vfscache
 +
 +import (
++	"bytes"
 +	"context"
++	"fmt"
 +	"os"
 +	"path/filepath"
++	"sync"
 +	"testing"
 +	"time"
 +
@@ -1562,4 +1565,41 @@ index 0000000..15c7dee
 +	assert.Nil(t, other, "different size: not ours")
 +	assert.Nil(t, later, "different time: not ours")
 +	assert.Nil(t, missing)
++}
++
++// writes and changes of size at the same time (the Mac sends them together):
++// the copy is never left with parts recorded as missing
++func TestMimusConcurrentWritesAndTruncate(t *testing.T) {
++	opt := vfscommon.Opt
++	opt.CachePollInterval = 0
++	opt.WriteBack = fs.Duration(time.Hour)
++	r := fstest.NewRun(t)
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	c, err := New(ctx, r.Fremote, &opt, addVirtual)
++	require.NoError(t, err)
++	for round := 0; round < 200; round++ { // the race only exists at the first change of each file
++		item := c.Item(fmt.Sprintf("nuovo%d.bin", round))
++		require.NoError(t, item.Open(nil))
++		const chunk, n = 64 * 1024, 32
++		var wg sync.WaitGroup
++		for i := n - 1; i >= 0; i-- {
++			wg.Add(2)
++			go func(i int) {
++				defer wg.Done()
++				// as the VFS does before each write (read_write.go)
++				assert.NoError(t, item.EnsureComplete(), "round %d write %d: copy seen as incomplete", round, i)
++				_, err := item.WriteAt(bytes.Repeat([]byte{byte(i)}, chunk), int64(i*chunk))
++				assert.NoError(t, err)
++			}(i)
++			go func(i int) {
++				defer wg.Done()
++				assert.NoError(t, item.Truncate(int64(n*chunk)))
++			}(i)
++		}
++		wg.Wait()
++		assert.True(t, item.present(), "round %d: parts recorded as missing", round)
++		assert.NoError(t, item.EnsureComplete())
++		require.NoError(t, item.Close(nil))
++	}
 +}
