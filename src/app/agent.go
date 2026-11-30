@@ -182,6 +182,10 @@ var plistTmpl = template.Must(template.New("plist").Parse(`<?xml version="1.0" e
         <string>readahead=64</string>
         <string>--contimeout</string>
         <string>5s</string>
+        <!-- una connessione rimasta appesa (Mac che si sveglia, rete che
+             cambia) si chiude dopo 30 s senza dati, non dopo 5 minuti -->
+        <string>--timeout</string>
+        <string>30s</string>
         <string>--log-file</string>
         <string>{{.LogFile}}</string>
         <string>--log-level</string>

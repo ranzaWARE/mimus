@@ -1255,10 +1255,10 @@ index 87783fb..ba6a023 100644
  	}
 diff --git a/vfs/vfscache/mimus.go b/vfs/vfscache/mimus.go
 new file mode 100644
-index 0000000..8c86226
+index 0000000..e835347
 --- /dev/null
 +++ b/vfs/vfscache/mimus.go
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,206 @@
 +package vfscache
 +
 +// MIMUS: state of a file in the cache (for the Finder: on this Mac, only on
@@ -1271,6 +1271,9 @@ index 0000000..8c86226
 +	"os"
 +	"sort"
 +	"strings"
++	"time"
++
++	"github.com/rclone/rclone/fs"
 +)
 +
 +// ItemState describes a file in the cache
@@ -1427,12 +1430,47 @@ index 0000000..8c86226
 +		item.adoptFingerprint(fingerprint)
 +	}
 +}
++
++// mimusUploadedAnyway: after a failed or cancelled upload, the object on the
++// remote if it is exactly what was being sent (the size and modification time
++// of the cache file when the upload started), else nil.
++//
++// An upload is cancelled when the file is written again, and the cancel can
++// come after the remote already has the new version (the last rename of a
++// partial upload, the checks after it). That version is ours: it becomes
++// the base of the file, or the next upload would take it for somebody
++// else's change and ask about a conflict that does not exist.
++//
++// Call with item.mu held.
++func (item *Item) mimusUploadedAnyway(name string, size int64, modTime time.Time) (sent fs.Object) {
++	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
++	defer cancel()
++	unlockMutexForCall(&item.mu, func() {
++		cur, err := item.c.fremote.NewObject(ctx, name)
++		if err != nil || cur.Size() != size {
++			return
++		}
++		window := fs.GetModifyWindow(ctx, item.c.fremote, item.c.fcache)
++		if window == fs.ModTimeNotSupported {
++			return
++		}
++		d := cur.ModTime(ctx).Sub(modTime)
++		if d < 0 {
++			d = -d
++		}
++		if d <= window {
++			fs.Infof(name, "vfs cache: MIMUS: il caricamento interrotto era già arrivato sul server: è la versione di base")
++			sent = cur
++		}
++	})
++	return sent
++}
 diff --git a/vfs/vfscache/mimus_test.go b/vfs/vfscache/mimus_test.go
 new file mode 100644
-index 0000000..9a3a90f
+index 0000000..15c7dee
 --- /dev/null
 +++ b/vfs/vfscache/mimus_test.go
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,92 @@
 +package vfscache
 +
 +import (
@@ -1496,4 +1534,32 @@ index 0000000..9a3a90f
 +		require.NoError(t, err)
 +		assert.Equal(t, "modifica non caricata", string(got))
 +	}
++}
++
++// a cancelled upload that had already reached the remote: the remote copy is
++// recognised as ours (same size and modification time), not someone else's
++func TestMimusUploadedAnyway(t *testing.T) {
++	opt := vfscommon.Opt
++	opt.CachePollInterval = 0
++	opt.WriteBack = fs.Duration(time.Hour)
++	r := fstest.NewRun(t)
++	ctx, cancel := context.WithCancel(context.Background())
++	defer cancel()
++	c, err := New(ctx, r.Fremote, &opt, addVirtual)
++	require.NoError(t, err)
++
++	t1 := time.Date(2026, 11, 23, 15, 21, 0, 0, time.UTC)
++	r.WriteObject(ctx, "Eventi/foto.jpg", "versione caricata", t1)
++	item := c.Item("Eventi/foto.jpg")
++	item.mu.Lock()
++	sent := item.mimusUploadedAnyway("Eventi/foto.jpg", int64(len("versione caricata")), t1)
++	other := item.mimusUploadedAnyway("Eventi/foto.jpg", 3, t1)
++	later := item.mimusUploadedAnyway("Eventi/foto.jpg", int64(len("versione caricata")), t1.Add(time.Hour))
++	missing := item.mimusUploadedAnyway("Eventi/altra.jpg", 3, t1)
++	item.mu.Unlock()
++	require.NotNil(t, sent)
++	assert.Equal(t, "Eventi/foto.jpg", sent.Remote())
++	assert.Nil(t, other, "different size: not ours")
++	assert.Nil(t, later, "different time: not ours")
++	assert.Nil(t, missing)
 +}

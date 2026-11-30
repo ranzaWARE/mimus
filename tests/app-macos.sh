@@ -126,6 +126,26 @@ ok "launchd lo riavvia" "waitfor '[ -n \"\$(agentpid)\" ] && [ \"\$(agentpid)\" 
 ok "la cartella torna da sola, senza fare nulla" "waitfor healthy 60" || diag "crash"
 ok "e si può scrivere" "echo dopo il crash > '$LINK/Doc/crash.txt' && waitfor 'grep -qs \"dopo il crash\" \"$S/Doc/crash.txt\"' 30"
 
+echo "== server che non risponde più (connessione appesa): la cartella resta usabile"
+echo "solo sul server" > "$S/Doc/solo-server.txt"
+curl -s -m 60 -X POST -H 'Content-Type: application/json' -d '{"recursive": true}' http://127.0.0.1:5572/vfs/refresh >/dev/null
+to 10 ls "$LINK/Doc" >/dev/null
+START=$(date '+%Y-%m-%d %H:%M:%S')
+sudo pkill -STOP -f -- "-s $T/smb.conf"
+# una lettura che deve aspettare il server (file non ancora sul Mac)...
+( to 200 cat "$LINK/Doc/solo-server.txt" >/dev/null 2>&1; echo fine > "$T/lenta" ) &
+sleep 3
+# ...non ferma le altre: file già sul Mac e cartella già letta
+t0=$SECONDS; to 10 cat "$LINK/Doc/a.txt" >/dev/null; t1=$((SECONDS - t0))
+t0=$SECONDS; to 10 ls "$LINK/Doc" >/dev/null; t2=$((SECONDS - t0))
+ok "file già sul Mac letto subito (${t1} s)" "[ $t1 -le 3 ]"
+ok "cartella già letta elencata subito (${t2} s)" "[ $t2 -le 3 ]"
+for i in $(seq 8); do to 10 stat "$LINK/Doc/a.txt" >/dev/null; sleep 5; done
+ok "macOS non segnala il server come «non risponde»" "! log show --start \"$START\" --style compact --predicate 'eventMessage CONTAINS \"not responding\"' 2>/dev/null | grep -q localhost"
+sudo pkill -CONT -f -- "-s $T/smb.conf"
+ok "la lettura in attesa finisce" "waitfor '[ -f $T/lenta ]' 200"
+ok "e il server funziona di nuovo" "echo dopo > '$LINK/Doc/dopo.txt' && waitfor 'grep -qs dopo \"$S/Doc/dopo.txt\"' 60"
+
 echo "== offline: modifica in attesa"
 srv_off
 echo "scritto offline" > "$LINK/Doc/offline.txt"; sleep 8

@@ -224,6 +224,7 @@ ExecStart={{.Engine}} mount mimus: {{.MountQ}} \
     --dir-cache-time {{.RefreshMin}}m \
     --poll-interval 15s \
     --contimeout 5s \
+    --timeout 30s \
     --log-file {{.LogQ}} \
     --log-level {{.LogLevel}} \
     --log-file-max-size 10M \

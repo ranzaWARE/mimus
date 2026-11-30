@@ -243,7 +243,7 @@ index 0ffa30c..ef45520 100644
  
  	c.mu.Lock()
 diff --git a/vfs/vfscache/item.go b/vfs/vfscache/item.go
-index 66adc9b..c594f8c 100644
+index 66adc9b..3f15b74 100644
 --- a/vfs/vfscache/item.go
 +++ b/vfs/vfscache/item.go
 @@ -7,10 +7,13 @@ import (
@@ -457,7 +457,7 @@ index 66adc9b..c594f8c 100644
  	// Transfer the temp file to the remote
  	cacheObj, err := item.c.fcache.NewObject(ctx, item.name)
  	if err != nil && err != fs.ErrorObjectNotFound {
-@@ -598,6 +736,34 @@ func (item *Item) _store(ctx context.Context, storeFn StoreFn) (err error) {
+@@ -598,6 +736,35 @@ func (item *Item) _store(ctx context.Context, storeFn StoreFn) (err error) {
  	// Object has disappeared if cacheObj == nil
  	if cacheObj != nil {
  		o, name := item.o, item.name
@@ -489,10 +489,27 @@ index 66adc9b..c594f8c 100644
 +				}
 +			}
 +		}
++		sentSize, sentMod := cacheObj.Size(), cacheObj.ModTime(ctx)
  		unlockMutexForCall(&item.mu, func() {
  			o, err = operations.Copy(ctx, item.c.fremote, o, name, cacheObj)
  		})
-@@ -672,7 +838,12 @@ func (item *Item) Close(storeFn StoreFn) (err error) {
+@@ -606,6 +773,15 @@ func (item *Item) _store(ctx context.Context, storeFn StoreFn) (err error) {
+ 				fs.Errorf(name, "Writeback failed: %v", err)
+ 				return nil
+ 			}
++			// mimus patch: the upload can finish on the remote just before
++			// it is cancelled (the file was written again meanwhile)
++			if sent := item.mimusUploadedAnyway(name, sentSize, sentMod); sent != nil {
++				item.o = sent
++				item._updateFingerprint()
++				if serr := item._save(); serr != nil {
++					fs.Errorf(item.name, "vfs cache: failed to write metadata file: %v", serr)
++				}
++			}
+ 			return fmt.Errorf("vfs cache: failed to transfer file from cache to remote: %w", err)
+ 		}
+ 		item.o = o
+@@ -672,7 +848,12 @@ func (item *Item) Close(storeFn StoreFn) (err error) {
  	// FIXME It would be nice to do this asynchronously however it
  	// would require keeping the downloaders alive after the item
  	// has been closed
@@ -506,7 +523,7 @@ index 66adc9b..c594f8c 100644
  		err = item._ensure(0, item.info.Size)
  		if err != nil {
  			return fmt.Errorf("vfs cache: failed to download missing parts of cache file: %w", err)
-@@ -1253,6 +1424,9 @@ func (item *Item) ReadAt(b []byte, off int64) (n int, err error) {
+@@ -1253,6 +1434,9 @@ func (item *Item) ReadAt(b []byte, off int64) (n int, err error) {
  		if err == nil || err == io.EOF {
  			break
  		}
@@ -516,7 +533,7 @@ index 66adc9b..c594f8c 100644
  		fs.Errorf(item.name, "vfs cache: failed to _ensure cache %v", err)
  		if !fserrors.IsErrNoSpace(err) && err.Error() != "no space left on device" {
  			fs.Debugf(item.name, "vfs cache: failed to _ensure cache %v is not out of space", err)
-@@ -1323,6 +1497,12 @@ func (item *Item) WriteAt(b []byte, off int64) (n int, err error) {
+@@ -1323,6 +1507,12 @@ func (item *Item) WriteAt(b []byte, off int64) (n int, err error) {
  	if n > 0 {
  		item._dirty()
  	}
@@ -529,7 +546,7 @@ index 66adc9b..c594f8c 100644
  	end := off + int64(n)
  	// Writing off the end of the file so need to make some
  	// zeroes.  we do this by showing that we have written to the
-@@ -1409,7 +1589,7 @@ func (item *Item) Sync() (err error) {
+@@ -1409,7 +1599,7 @@ func (item *Item) Sync() (err error) {
  	if err != nil {
  		return fmt.Errorf("vfs cache item sync: failed to sync file: %w", err)
  	}

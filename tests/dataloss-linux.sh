@@ -72,7 +72,7 @@ versions(){ cat "$S/$1" "$S/$(dirname "$1")/"*conflitto* 2>/dev/null; }
 srv_on
 $R config create remoto smb host=127.0.0.1 user=smbtest pass=Passw0rd idle_timeout=2s --obscure >/dev/null
 $R config create mimus offline remote=remoto:Tecnico probe=127.0.0.1:445 ui=$T/ui.sh ask_timeout=20s >/dev/null
-for n in $(seq 50); do mkdir -p $S/$n; done
+for n in $(seq 51); do mkdir -p $S/$n; done
 echo "v1" > $S/1/a.txt
 head -c 20000000 /dev/urandom > $T/grande.bin; echo "piccolo originale" > $S/2/g.bin; echo "piccolo originale" > $S/3/g.bin
 echo "base" > $S/4/a.txt; echo "base" > $S/5/a.txt
@@ -496,6 +496,24 @@ for i in 1 2 3 4; do echo "nuovo $i" > $M/50/nuovo$i.txt; done
 ok "con una domanda aperta gli altri file si caricano lo stesso" "waitfor '[ \$(ls $S/50 | grep -c ^nuovo) -eq 4 ]' 25" || echo "::warning title=50::domande: $(grep -c doppio $UI); server: $(ls $S/50 | tr '\n' ' ')"
 sed -i '/50\/doppio/d' $ANS
 ok "alla fine nessuna versione persa" "waitfor '[ \$(cat $S/50/doppio* | grep -c mio) -eq 5 ] && [ \$(cat $S/50/doppio* | grep -c collega) -eq 5 ]' 120"
+
+echo "== 51. salvataggi uno dopo l'altro (copia temporanea che sostituisce il documento)"
+echo v1 > $S/51/Foto.jpg; sleep 6; cat $M/51/Foto.jpg >/dev/null
+safesave(){ python3 - "$M/51" "$1" <<'EOP'
+import os, sys
+d, text = sys.argv[1], sys.argv[2]
+tmp = os.path.join(d, "Acr%d.tmp" % os.getpid())
+with open(tmp, "w") as f:
+    f.write(text); f.flush(); os.fsync(f.fileno())
+os.replace(tmp, os.path.join(d, "Foto.jpg"))
+EOP
+}
+safesave v2; sleep 5
+safesave v3; sleep 1
+safesave v4; safesave v5
+ok "sul server l'ultima versione" "waitfor '[ \"\$(cat $S/51/Foto.jpg)\" = v5 ]' 30"
+ok "nessuna domanda di conflitto" "sleep 6; ! grep -q '51/Foto' $UI"
+ok "nessuna copia «conflitto» né temporanea" "! ls -a $S/51 | grep -q 'conflitto\|Acr'"
 
 stopm; srv_off
 echo; echo "domande mostrate:"; sed 's/^/  /' $UI

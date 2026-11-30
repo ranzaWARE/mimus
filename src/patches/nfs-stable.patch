@@ -790,3 +790,91 @@ new file mode 100644
 +	assert.Error(t, err)
 +	assert.Equal(t, again, mh2.ToHandle(nil, []string{"Doc", "Acr1.tmp"}))
 +}
+diff --git a/vendor/github.com/willscott/go-nfs/conn.go b/vendor/github.com/willscott/go-nfs/conn.go
+--- a/vendor/github.com/willscott/go-nfs/conn.go
++++ b/vendor/github.com/willscott/go-nfs/conn.go
+@@ -9,6 +9,7 @@
+ 	"fmt"
+ 	"io"
+ 	"net"
++	"sync"
+ 
+ 	xdr2 "github.com/rasky/go-xdr/xdr2"
+ 	"github.com/willscott/go-nfs-client/nfs/rpc"
+@@ -48,6 +49,20 @@
+ 	c.writeSerializer = make(chan []byte, 1)
+ 	go c.serializeWrites(connCtx)
+ 
++	// MIMUS: the requests of a connection are handled concurrently (each
++	// reply carries the xid of its request, the client matches them). A
++	// slow request (a folder still to be read from the server, a file
++	// being downloaded) must not stop all the others: the Mac uses a single
++	// connection per mount, would see the whole folder hang and after 30 s
++	// report «server connection interrupted». At most mimusInFlight
++	// requests at a time; each one is read whole before the next.
++	sem := make(chan struct{}, mimusInFlight)
++	var wg sync.WaitGroup
++	defer func() {
++		cancel()
++		wg.Wait()
++	}()
++
+ 	bio := bufio.NewReader(c.Conn)
+ 	for {
+ 		w, err := c.readRequestHeader(connCtx, bio)
+@@ -59,23 +74,44 @@
+ 			}
+ 			return
+ 		}
+-		Log.Tracef("request: %v", w.req)
+-		err = c.handle(connCtx, w)
+-		respErr := w.finish(connCtx)
+-		if err != nil {
+-			Log.Errorf("error handling req: %v", err)
+-			// failure to handle at a level needing to close the connection.
+-			c.Close()
+-			return
++		if body, ok := w.req.Body.(*io.LimitedReader); ok {
++			buf := make([]byte, body.N)
++			if _, err := io.ReadFull(body, buf); err != nil {
++				Log.Errorf("error reading req: %v", err)
++				c.Close()
++				return
++			}
++			w.req.Body = &io.LimitedReader{R: bytes.NewReader(buf), N: int64(len(buf))}
+ 		}
+-		if respErr != nil {
+-			Log.Errorf("error sending response: %v", respErr)
+-			c.Close()
++		Log.Tracef("request: %v", w.req)
++		select {
++		case sem <- struct{}{}:
++		case <-connCtx.Done():
+ 			return
+ 		}
++		wg.Add(1)
++		go func(w *response) {
++			defer wg.Done()
++			defer func() { <-sem }()
++			err := c.handle(connCtx, w)
++			respErr := w.finish(connCtx)
++			if err != nil {
++				Log.Errorf("error handling req: %v", err)
++				// failure to handle at a level needing to close the connection.
++				c.Close()
++				return
++			}
++			if respErr != nil && connCtx.Err() == nil {
++				Log.Errorf("error sending response: %v", respErr)
++				c.Close()
++			}
++		}(w)
+ 	}
+ }
+ 
++// mimusInFlight: requests of one connection handled at the same time
++const mimusInFlight = 64
++
+ func (c *conn) serializeWrites(ctx context.Context) {
+ 	// todo: maybe don't need the extra buffer
+ 	writer := bufio.NewWriter(c.Conn)

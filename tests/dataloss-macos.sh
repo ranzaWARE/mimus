@@ -33,7 +33,7 @@ stop(){ kill $PID 2>/dev/null; wait $PID 2>/dev/null; unmount; }
 crash(){ kill -9 $PID 2>/dev/null; wait $PID 2>/dev/null; sleep 1; unmount; }
 trap 'stop; rm -rf "$T"' EXIT
 
-mkdir -p "$M"; for n in $(seq 20); do mkdir -p "$S/$n"; done
+mkdir -p "$M"; for n in $(seq 21); do mkdir -p "$S/$n"; done
 echo "v1" > "$S/1/a.txt"
 echo "maiuscole" > "$S/2/Caso.txt"
 mkdir -p "$S/3/Cartella"; echo "dentro la cartella" > "$S/3/Cartella/x.txt"
@@ -48,6 +48,7 @@ echo "A" > "$S/12/a.txt"; echo "B" > "$S/12/b.txt"
 echo "documento" > "$S/16/Tavola.indd"
 echo "versione 1" > "$S/17/Logo.ai"
 mkdir -p "$S/19/Cartella"
+echo "v1" > "$S/21/Foto.jpg"
 start
 ls -R "$M" >/dev/null; cat "$M/1/a.txt" "$M/2/Caso.txt" "$M/3/Cartella/x.txt" "$M/6/a.txt" "$M/7/doc.txt" "$M/9/a.txt" >/dev/null
 
@@ -215,6 +216,24 @@ print(",".join(sorted(os.listdir(fd))))
 EOP
 ); echo "  ($out)"
 ok "la cartella si legge ancora" '[ "$out" = a.txt ]'
+
+echo "== 21. salvataggi uno dopo l'altro (copia temporanea che sostituisce il documento)"
+cat "$M/21/Foto.jpg" >/dev/null
+safesave(){ python3 - "$M/21" "$1" <<'EOP'
+import os, sys
+d, text = sys.argv[1], sys.argv[2]
+tmp = os.path.join(d, "Acr%d.tmp" % os.getpid())
+with open(tmp, "w") as f:
+    f.write(text); f.flush(); os.fsync(f.fileno())
+os.replace(tmp, os.path.join(d, "Foto.jpg"))
+EOP
+}
+safesave v2; sleep 5            # caricato
+safesave v3; sleep 1            # un altro salvataggio mentre carica
+safesave v4; safesave v5        # due di fila
+ok "sul server l'ultima versione" "waitfor '[ \"\$(cat \"$S/21/Foto.jpg\")\" = v5 ]' 30"
+ok "nessun falso conflitto (nessuna copia «conflitto»)" "sleep 6; ! ls \"$S/21\" | grep -q conflitto"
+ok "nessuna copia temporanea rimasta" "! ls -a \"$S/21\" | grep -q Acr"
 
 stop
 echo

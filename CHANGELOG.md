@@ -3,6 +3,21 @@
 Versioni di MIMUS (`VERSION`). Il binario riporta la versione in
 `rclone-mimus version` (es. `v1.72.0-mimus-1.0.0`).
 
+## 1.9.2 — 2026-11-30
+
+- **Niente più «Connessione server interrotta» sulla cartella di MIMUS**
+  quando il server remoto è lento o la rete torna dal risveglio del Mac. Il
+  servizio rispondeva al Mac una richiesta alla volta: se una aspettava il
+  server (una cartella da rileggere, un file da scaricare) si fermavano
+  tutte, anche quelle sui file già sul Mac, e dopo 30 secondi macOS dava la
+  cartella per persa (con «Disconnetti tutto» la scollegava). Ora le
+  richieste vanno avanti insieme.
+- Una connessione al server rimasta appesa si chiude dopo 30 secondi senza
+  dati (prima 5 minuti).
+- Nessun falso conflitto «modificato sul server da qualcun altro» quando un
+  file viene salvato di nuovo proprio mentre la versione precedente finisce
+  di caricarsi: se il server ha già la versione caricata, è quella giusta.
+
 ## 1.9.1 — 2026-11-04
 
 - **InDesign, Illustrator e le altre app Adobe salvano nella cartella
